@@ -17,6 +17,11 @@
 #                           protection off so upstream content that GitHub flags
 #                           as a secret can still be seeded). SYNC_MIRROR_PAT is unused.
 #   SYNC_BOT_PAT            -> GITHUB_SYNC_BOT_PAT (sync bot: direct pushes, PR merges)
+#
+# The bot gets Write on a target only through the upstream-sync team, and no token
+# here can manage team membership. A target without that grant (including every
+# repo seeded by this run) is reported as `needs_grant`; the escalation session adds
+# the grant and the protect-default-branch ruleset with apply_rulesets.py --only.
 name: upstream-sync
 
 on:
@@ -45,13 +50,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - name: Bi-weekly gate (even ISO weeks only, unless dispatched by hand)
+      # Every second Sunday counted from a fixed anchor run, so the cadence never
+      # shifts at a year boundary the way ISO-week parity does (2026 has 53 weeks).
+      - name: Bi-weekly gate (every other Sunday from 2026-11-29, unless dispatched by hand)
         id: gate
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ $(( $(date -u +%V) % 2 )) -eq 0 ]; then
+          weeks=$(( ($(date -u +%s) - $(date -u -d 2026-11-29 +%s)) / 604800 ))
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ $(( weeks % 2 )) -eq 0 ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
-            echo "odd ISO week — skipping"; echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "off week — skipping"; echo "run=false" >> "$GITHUB_OUTPUT"
           fi
 
       - uses: actions/checkout@v4
@@ -130,10 +138,13 @@ jobs:
             report.json
           if-no-files-found: ignore
 
-      - name: "Escalate: failures to a record issue, judgment items to Devin"
+      - name: "Escalate: failures to the rolling record issue, judgment items to Devin"
         if: steps.gate.outputs.run == 'true' && always()
         env:
           GH_TOKEN: ${{ github.token }}
+          FAILURE_MENTION: "@asiri-source"
+          ONLY: ${{ inputs.only }}
+          DRY_RUN_INPUT: ${{ inputs.dry_run }}
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

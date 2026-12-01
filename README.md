@@ -36,8 +36,7 @@ The sync is one-directional and copies *content*, never history:
   Only a real content conflict is escalated to a human — renaming/archiving a target is never
   part of a sync run.
 - A sync only ever appends a commit to a synced branch (a fast-forward push or its PR); the only branch it
-  rewrites is its own `sync/upstream-*`. The single exception is the one-time `squash` command,
-  which is what removed the imported upstream history in the first place.
+  rewrites is its own `sync/upstream-*`.
 
 ### How a snapshot sync works
 
@@ -65,25 +64,10 @@ ancestry, the two repos share no commits at all.
 | `--direct-push` but GitHub refuses the push | falls back to the PR route below |
 | `--auto-merge` and the bot may bypass | the PR is rebase-merged at once; the PR remains as the audit trail |
 | `--auto-merge` but GitHub refuses the merge | reported as `left open`; the PR waits for a human |
-| no `Upstream-Commit:` marker anywhere in the branch | reported; run `squash` for that repo first |
+| no `Upstream-Commit:` marker anywhere in the branch | reported as `no_snapshot` for a human |
+| the sync bot has no push access to the target | reported as `needs_grant`; the escalation session adds the team grant |
 
 `sync: off` on a pair excludes it entirely.
-
-## Removing imported history (`squash`)
-
-`squash` replaces a target branch with a *single root commit* holding **the target's own current
-tree** — so all merged lab content is kept — and records the current source commit as the base
-for future merges. It force-pushes, it is irreversible, and it therefore requires `--yes`:
-
-```bash
-scripts/sync_from_source.py squash --only=calcom --dry-run
-scripts/sync_from_source.py squash --only=calcom --yes
-```
-
-It is a migration step, not part of a scheduled run: a branch that already has a marker is
-skipped unless `--again` is passed. GitHub does not reclaim the disk immediately — the
-unreferenced objects stay in the repo's pack until GitHub's own gc runs, so the reported repo
-size keeps showing the old figure for a while even though the history is gone from the branch.
 
 ## Why the map is explicit, not by name
 
@@ -98,7 +82,7 @@ authoritative and pairs must still never be added by name. For each of the four 
 unrelated same-name repo was renamed to `<name>-lab` and archived (nothing deleted, history
 intact) before the real copy took the source name; `collisions:` records both names.
 
-Since the imported history was squashed away, the pairs can no longer be *re-derived* from a
+Since the imported history was removed, the pairs can no longer be *re-derived* from a
 shared root commit at all — the map is the only record of what belongs to what, so keep it
 under review and never repair it by name matching.
 
@@ -113,7 +97,6 @@ scripts/sync_from_source.py apply                # open/refresh a sync PR per br
 scripts/sync_from_source.py apply --auto-merge   # …and merge it as the sync bot
 scripts/sync_from_source.py apply --direct-push --auto-merge   # scheduled run: push, PR only as fallback
 scripts/sync_from_source.py apply --create-missing   # also seed repos under new_repos:
-scripts/sync_from_source.py squash --yes         # one-time: drop imported upstream history
 scripts/sync_from_source.py discover --auto-map  # map eligible new upstream repos
 scripts/sync_from_source.py publish-map --auto-merge   # land a sync-map.yaml-only change as the bot
 ```
@@ -128,14 +111,17 @@ reasons a human must look).
 
 ### Scheduled run
 
-[`upstream-sync.yml`](.github/workflows/upstream-sync.yml) runs every other Sunday (even ISO
-weeks; `workflow_dispatch` any time): `discover --auto-map`, then
+[`upstream-sync.yml`](.github/workflows/upstream-sync.yml) runs every other Sunday, counted
+from the 2026-11-29 run so the cadence survives 53-week years (`workflow_dispatch` any time): `discover --auto-map`, then
 `apply --direct-push --auto-merge --create-missing` to seed new repos and move successful
 seeds into `pairs:`, then publish the updated map. Unmapped sources with no same-name target
-are auto-mapped; same-name target cases and gone sources remain judgment items. Conflicts and
-branches without a snapshot marker also open an issue titled `Upstream sync needs attention …`
-(label `sync-attention`) for the Devin automation. Sync failures instead open a separate
-`Upstream sync failed …` record issue and mark the run failed; they do not trigger Devin.
+are auto-mapped; same-name target cases and gone sources remain judgment items. Conflicts,
+branches without a snapshot marker and targets the bot cannot push to (`needs_grant`, which
+includes every repo seeded in the run) open an issue titled `Upstream sync needs attention …`
+(label `sync-attention`) for the Devin automation. Sync failures instead go to one rolling
+`Upstream sync failed` issue: the first failing run opens it, later failing runs comment on it
+and @mention the owner, and the next full run without failures closes it. Failures mark the run
+failed and do not trigger Devin.
 Repo secrets
 (GitHub reserves the `GITHUB_` prefix): `SYNC_UPSTREAM_READ_PAT` (read on the source org, used
 as `GH_TOKEN`), `SYNC_BOT_PAT` (both `GITHUB_SYNC_BOT_PAT` and `GITHUB_MIRROR_PAT`: the `reslk` token with Contents, Pull requests, Administration and Workflows write, and user-level push protection off so flagged upstream content can be seeded; `SYNC_MIRROR_PAT` is no longer used).
@@ -146,8 +132,10 @@ bypass of the default-branch ruleset is needed, and the Devin GitHub App deliber
 has one — the sync's own PRs need a human approval like anyone else's. Creating the repos under
 `new_repos:` additionally needs `GITHUB_MIRROR_PAT` — a fine-grained PAT on
 `codev-workshops` with **Administration: write** and **Contents: write**, plus
-**Workflows: write** if the content includes `.github/workflows/`. `squash` needs a token that
-the default-branch ruleset lets force-push, which now means an org-admin one.
+**Workflows: write** if the content includes `.github/workflows/`. None of these tokens can
+add a repo to the `upstream-sync` team (that needs **Organization → Members: write** and an
+org owner or team maintainer behind the token); only the escalation session's
+`GITHUB_MIRROR_PAT` Devin secret is meant to have it.
 
 Set `SYNC_GITHUB_BASE=https://github.com` if your environment does not rewrite github.com
 through a credential proxy.
@@ -163,16 +151,14 @@ that does nothing else:
   `codev-workshops`, and the only member of the team `upstream-sync`. The team must be
   *visible* (closed), not Secret — GitHub refuses secret teams as bypass actors with
   `Actor … team must be part of the ruleset source or owner organization`.
-- `apply_rulesets.py --bypass-team upstream-sync` grants that team write access on every
-  active repo (the org base permission is read-only), then adds it (`bypass_mode: always`) next
+- `apply_rulesets.py --bypass-team upstream-sync [--only REPO]` grants that team write access on every
+  active repo (or just the named ones) (the org base permission is read-only), then adds it (`bypass_mode: always`) next
   to org admins on every `protect-default-branch` ruleset and strips any other Team or
   Integration actor. Nothing else — no human, no Devin App — gains a bypass.
-- `GITHUB_SYNC_BOT_PAT` is the bot's fine-grained PAT (`codev-workshops`, all repositories,
-  Contents: write, Pull requests: write). It is stored as a secret **scoped to the upstream-sync
-  automation only**, so no other session or automation in the org holds it, and the script uses
-  it for exactly two calls: open the sync PR and merge it (`PUT …/pulls/N/merge`, rebase, pinned
-  to the snapshot SHA). Pushing `sync/upstream-*`, reading the source and everything else keep
-  using the ambient token / `GITHUB_MIRROR_PAT`.
+- In Actions, `SYNC_BOT_PAT` (the bot's token) is passed as both `GITHUB_SYNC_BOT_PAT` and
+  `GITHUB_MIRROR_PAT`: it seeds new repos, pushes snapshots and opens/merges fallback PRs. The
+  bot gets Write on a target only through the `upstream-sync` team, so a target missing that
+  grant is reported as `needs_grant` instead of failing with a misleading auth error.
 - `--auto-merge` exits early if the bot token is missing, so a misconfigured run degrades to the
   review-required behaviour instead of pushing anything.
 
@@ -218,10 +204,14 @@ never lands code. Changes to `scripts/` still go through a normal reviewed PR.
 [`scripts/apply_rulesets.py`](scripts/apply_rulesets.py) puts the same `protect-default-branch`
 ruleset on every non-archived `codev-workshops` repo — PR required, 1 approval, approval from
 someone other than the last pusher, no deletion, no non-fast-forward — with **org admins and the
-`upstream-sync` team as the only bypass actors**. Run it after a new repo appears:
+`upstream-sync` team as the only bypass actors**. Stale approvals are dismissed on a new push.
+So nobody but the sync bot pushes to a default branch directly, every other change needs one
+approval from someone other than the author and the last pusher, and only org admins can
+override. The escalation session runs it for each `needs_grant` repo; `--dry-run` reports only:
 
 ```bash
-GITHUB_MIRROR_PAT=… scripts/apply_rulesets.py --bypass-team upstream-sync
+GITHUB_MIRROR_PAT=… scripts/apply_rulesets.py --bypass-team upstream-sync              # every repo
+GITHUB_MIRROR_PAT=… scripts/apply_rulesets.py --bypass-team upstream-sync --only REPO  # one repo
 ```
 
 It also strips `Integration` bypass actors and any Team actor other than the one passed. There
@@ -230,7 +220,7 @@ because bypass is ruleset-wide it let any Devin session merge into a default bra
 reviews. That is why the sync's bypass is now a single-purpose account instead; never re-add an
 app as a bypass actor.
 
-Rulesets need GitHub Team on private repos: 20 private repos in the org answer
+Rulesets need GitHub Team on private repos: the private repos in the org (22 on 2026-12-01, none of them sync targets) answer
 `403 Upgrade to GitHub Pro or make this repository public` and are therefore unprotected.
 
 ## Push protection
@@ -300,11 +290,11 @@ Chrome over raw CDP; nothing is installed.
 ```
 node scripts/lab_tracker/read_sheet.mjs "Lab Tracker" --out ~/labsync       # TSV + HTML copy of the tab
 scripts/lab_tracker/lab_tracker.py --repo ~/repos/workshop-content \
-    --sheet ~/labsync/sheet_Lab_Tracker.html --since "8 days ago"           # diff + ready-to-paste rows
+    --sheet ~/labsync/sheet_Lab_Tracker.html --since "15 days ago"          # diff + ready-to-paste rows
 ```
 
 `lab_tracker.py` writes `report.md`/`report.json` (missing modules, workshops absent from
-`Appears In`, changes to existing rows — reported, never edited) and, when something is
+`Appears In` other than the ones listed in `scripts/lab_tracker/known_unreferenced.txt`, changes to existing rows — reported, never edited) and, when something is
 missing, `new_rows.tsv` in the sheet's exact column order with `Not Started` in the four status
 columns. Exit code 10 means there are rows to append; 0 means the tracker is in sync. With
 `--since`, the per-row change comparison is skipped when no commit touched `labs/` or

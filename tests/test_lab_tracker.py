@@ -1,9 +1,12 @@
 """Fixture test for the Lab Tracker diff: a tiny sheet HTML + repo tree, no network."""
+import contextlib
+import os
 import json
 import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts" / "lab_tracker"))
@@ -122,6 +125,25 @@ class LabTrackerTest(unittest.TestCase):
         self.assertEqual(rep["unreferenced_workshops"], [])  # index READMEs are not workshops
         self.assertEqual(rep["changes"], [])
         self.assertFalse((out / "new_rows.tsv").exists())
+
+    def test_known_unreferenced_workshop_is_not_reported_as_new(self):
+        rows = [data_row(1, "Alpha", "timesheet-app", "45 minutes", [], "labs/architecture-design/alpha.md"),
+                data_row(2, "Beta", "calcom", "45 minutes", [], "labs/architecture-design/beta.md")]
+        _, rep, _ = self.run_diff(rows)
+        self.assertEqual([w["path"] for w in rep["unreferenced_workshops"]], [WS])
+        known = self.tmp / "known.txt"
+        known.write_text(f"# comment\n{WS}\n", encoding="utf-8")
+        sheet = self.tmp / "sheet.html"
+        sheet.write_text(sheet_html(rows, HEADER), encoding="utf-8")
+        out = self.tmp / "out-known"
+        argv = ["lab_tracker.py", "--repo", str(self.repo), "--sheet", str(sheet), "--out", str(out)]
+        with unittest.mock.patch.object(LT, "KNOWN_UNREFERENCED", known), \
+                unittest.mock.patch.object(sys, "argv", argv), open(os.devnull, "w", encoding="utf-8") as devnull, contextlib.redirect_stdout(devnull):
+            LT.main()
+        rep = json.loads((out / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(rep["unreferenced_workshops"], [])
+        self.assertEqual([w["path"] for w in rep["known_unreferenced_workshops"]], [WS])
+        self.assertIn("1 known workshop(s)", (out / "report.md").read_text(encoding="utf-8"))
 
     def test_missing_module_produces_row(self):
         rows = [data_row(1, "Alpha", "timesheet-app", "45 minutes", [WS], "labs/architecture-design/alpha.md")]

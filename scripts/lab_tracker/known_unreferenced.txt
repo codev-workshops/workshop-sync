@@ -1,0 +1,5 @@
+# Workshop READMEs that intentionally have no lab listing them under "Appears In".
+# lab_tracker.py reports them once as "known" instead of as new findings every run.
+workshops/by-tech-domain/modernization/cobol/README.md
+workshops/by-tech-domain/modernization/platform-decomposition/README.md
+workshops/by-tech-role/development/feature-development/README.md

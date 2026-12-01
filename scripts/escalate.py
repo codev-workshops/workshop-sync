@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Route upstream sync failures to a record issue and judgment items to Devin."""
+"""Route upstream sync failures to one rolling record issue and judgment items to Devin.
+
+Failures go to a single open `Upstream sync failed` issue: the first failing run opens
+it, later failing runs comment on it (mentioning FAILURE_MENTION), and the next full
+run without failures closes it. A run limited by `--only` or in dry-run mode never
+closes it, because it did not check every pair.
+"""
 
 import copy
 import json
@@ -11,6 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 FAILURE_KEYS = {"failed", "seed_failed", "run-crashed"}
+FAILURE_TITLE = "Upstream sync failed"
 
 
 def read_report(path):
@@ -36,10 +43,11 @@ def issue_body_intro(run_url):
     return f"Run: {run_url} (logs and `report.json` are attached as an artifact)."
 
 
-def failure_body(failure_lines, run_url, apply_log):
+def failure_body(failure_lines, run_url, apply_log, mention=""):
     bullets = "\n".join(f"- {line}" for line in failure_lines)
+    lead = f"{mention} " if mention else ""
     return (
-        "The following upstream sync failures need a human and were not sent to Devin.\n\n"
+        f"{lead}The following upstream sync failures need a human and were not sent to Devin.\n\n"
         f"```\n{bullets}\n```\n\n"
         f"Run: {run_url}\n\n"
         "<details><summary>apply.log</summary>\n\n"
@@ -122,6 +130,62 @@ def create_issue(repo, title, body, dry_run):
             body_path.unlink(missing_ok=True)
 
 
+def gh(args):
+    return subprocess.run(["gh", *args], capture_output=True, text=True, check=False)
+
+
+def open_failure_issues(repo, dry_run):
+    """Open rolling failure issues, oldest first ([] when they cannot be listed)."""
+    if dry_run:
+        return []
+    result = gh(["issue", "list", "--repo", repo, "--state", "open", "--limit", "100",
+                 "--search", f'in:title "{FAILURE_TITLE}"', "--json", "number,title,url"])
+    try:
+        issues = json.loads(result.stdout) if result.returncode == 0 else []
+    except json.JSONDecodeError:
+        issues = []
+    return sorted((i for i in issues if i["title"].startswith(FAILURE_TITLE)),
+                  key=lambda i: i["number"])
+
+
+def comment_issue(repo, number, body, dry_run, close=False):
+    if dry_run:
+        print(f"DRY_RUN {'close' if close else 'comment on'} issue #{number}:")
+        print(body)
+        return
+    number = str(int(number))
+    with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8") as fh:
+        fh.write(body)
+    try:
+        result = gh(["issue", "comment", number, "--repo", repo, "--body-file", fh.name])
+    finally:
+        Path(fh.name).unlink(missing_ok=True)
+    if not result.returncode and close:
+        result = gh(["issue", "close", number, "--repo", repo])
+    if result.returncode:
+        raise RuntimeError(f"gh issue {'close' if close else 'comment'} #{number} failed")
+
+
+def record_failures(repo, body, run_url, dry_run):
+    """Comment on the rolling failure issue (closing any duplicates), or open it."""
+    issues = open_failure_issues(repo, dry_run)
+    if not issues:
+        return create_issue(repo, FAILURE_TITLE, body, dry_run)
+    keep, *dupes = issues
+    comment_issue(repo, keep["number"], body, dry_run)
+    for dupe in dupes:
+        comment_issue(repo, dupe["number"], f"Superseded by #{keep['number']}, which tracks "
+                      f"sync failures from now on (latest run: {run_url}).", dry_run, close=True)
+    return keep["url"]
+
+
+def close_failures(repo, run_url, dry_run):
+    for issue in open_failure_issues(repo, dry_run):
+        comment_issue(repo, issue["number"], f"Run {run_url} synced every pair without a "
+                      "failure, so this is resolved. A new failure reopens tracking in a "
+                      "fresh issue.", dry_run, close=True)
+
+
 def main():
     report_path = Path(os.environ.get("REPORT", "report.json"))
     apply_log_path = Path(os.environ.get("APPLY_LOG", "apply.log"))
@@ -129,10 +193,14 @@ def main():
     run_id = os.environ.get("RUN_ID", "")
     run_url = os.environ.get("RUN_URL", "")
     dry_run = os.environ.get("DRY_RUN") == "1"
+    mention = os.environ.get("FAILURE_MENTION", "")
+    full_run = not os.environ.get("ONLY") and os.environ.get("DRY_RUN_INPUT") != "true"
 
     report, attention = read_report(report_path)
     failures = [key for key in attention if key in FAILURE_KEYS]
     judgment = [key for key in attention if key not in FAILURE_KEYS]
+    if not failures and full_run:
+        close_failures(repo, run_url, dry_run)
     if not failures and not judgment:
         print("nothing needs attention")
         return 0
@@ -147,9 +215,11 @@ def main():
             failure_lines = list(apply_report.get("failed", [])) + list(
                 apply_report.get("seed_failed", [])
             )
-        failure_title = f"Upstream sync failed ({today}, run {run_id})"
-        failure_issue_url = create_issue(
-            repo, failure_title, failure_body(failure_lines, run_url, apply_log_path), dry_run
+        failure_issue_url = record_failures(
+            repo,
+            failure_body(failure_lines, run_url, apply_log_path, mention),
+            run_url,
+            dry_run,
         )
 
     if judgment:

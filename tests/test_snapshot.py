@@ -1,4 +1,5 @@
 """Fixture test for the snapshot sync: local source/target repos, no network."""
+import json
 import os
 import subprocess
 import sys
@@ -238,22 +239,23 @@ class AutoMergeTest(unittest.TestCase):
 
     def test_missing_push_is_detected_only_when_github_says_so(self):
         tk = self.tokens({"GH_TOKEN": "app", "GITHUB_SYNC_BOT_PAT": "bot"})
-        for perms, want in (({"push": False}, True), ({"push": True}, False), (None, False)):
-            calls = []
+        for answer, expected in (({"permissions": {"push": False, "pull": True}}, True),
+                                 ({"permissions": {"push": True}}, False),
+                                 ({}, False),
+                                 (urllib.error.URLError("down"), False)):
+            def fake_api(path, method="GET", body=None, token="", answer=answer):
+                self.assertEqual((path, token), ("repos/TGT/repo", "bot"))
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+            with self.subTest(answer=answer), unittest.mock.patch.object(S, "api", fake_api):
+                self.assertIs(S.bot_lacks_push(self.cfg, "repo", tk), expected)
 
-            def fake_api(path, method="GET", body=None, token="", perms=perms):
-                calls.append((path, token))
-                return {"permissions": perms} if perms is not None else {}
-
-            with unittest.mock.patch.object(S, "api", fake_api):
-                self.assertIs(S.bot_lacks_push(self.cfg, "repo", tk), want)
-            self.assertEqual(calls, [("repos/TGT/repo", "bot")])
-
-        def failing_api(path, method="GET", body=None, token=""):
-            raise urllib.error.URLError("offline")
-
-        with unittest.mock.patch.object(S, "api", failing_api):
-            self.assertFalse(S.bot_lacks_push(self.cfg, "repo", tk))
+    def test_needs_grant_is_a_judgment_item(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "report.json"
+            S.write_report(str(path), "apply", {"needs_grant": ["helios-pay"], "failed": []})
+            self.assertEqual(json.loads(path.read_text())["needs_attention"], ["needs_grant"])
 
 
 class GitAuthTest(unittest.TestCase):

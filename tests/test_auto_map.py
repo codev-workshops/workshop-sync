@@ -296,7 +296,7 @@ CREATE_MAP = """# Last verified: 2026-01-02
 defaults:
   source_org: source-org
   target_org: target-org
-  sync: ff-only
+  sync: on
   new_repos: mirror
 pairs: []
 new_repos:
