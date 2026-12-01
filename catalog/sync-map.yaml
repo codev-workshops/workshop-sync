@@ -24,7 +24,7 @@
 # mentions of the source org) into `codev-workshops/<repo>`; `{from, to}` is a literal
 # replacement. Without it every upstream edit of such a line conflicts.
 #
-# Last verified: 2026-11-15
+# Last verified: 2026-12-01
 
 defaults:
   source_org: Cognition-Partner-Workshops
@@ -363,9 +363,6 @@ pairs:
   - source: dbx-migration-plugin
     target: dbx-migration-plugin
     # seeded 2026-10-22 as a content snapshot
-  - source: PerfectFitCandidate
-    target: PerfectFitCandidate
-    # seeded 2026-11-01 as a content snapshot
   - source: mmc-utils
     target: mmc-utils
     # seeded 2026-11-01 as a content snapshot
