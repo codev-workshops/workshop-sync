@@ -243,7 +243,10 @@ def git_auth(argv: list[str], token: str, cwd: Path | None = None) -> str:
         return run(["git", *auth_header(token), *argv], cwd=cwd)
     except RuntimeError as exc:
         if token and any(s in str(exc) for s in ("could not read Username", "Authentication failed", "403")):
-            return run(["git", *argv], cwd=cwd)
+            try:
+                return run(["git", *argv], cwd=cwd)
+            except RuntimeError:
+                raise exc from None
         raise
 
 
@@ -420,6 +423,15 @@ def merge_pr(cfg, target: str, pr: dict, sha: str, tk: Tokens) -> str:
         return f"{exc.code} {detail[:160]}"
 
 
+def bot_lacks_push(cfg, target: str, tk: Tokens) -> bool:
+    """True only when GitHub confirms the sync bot cannot push to `target`."""
+    try:
+        perms = api(f"repos/{cfg['target_org']}/{target}", token=tk.bot).get("permissions") or {}
+    except (urllib.error.URLError, OSError, ValueError):
+        return False
+    return perms.get("push") is False
+
+
 def default_branch(org: str, repo: str, tk: Tokens) -> str:
     return api(f"repos/{org}/{repo}", token=tk.for_org(org))["default_branch"]
 
@@ -530,15 +542,6 @@ def cmd_status(cfg, mp, tk, args) -> list[dict]:
     return results
 
 
-def bot_lacks_push(cfg, target: str, tk: Tokens) -> bool:
-    """True only when GitHub confirms the sync bot cannot push to `target`."""
-    try:
-        perms = api(f"repos/{cfg['target_org']}/{target}", token=tk.bot).get("permissions") or {}
-    except (urllib.error.URLError, OSError, ValueError):
-        return False
-    return perms.get("push") is False
-
-
 def cmd_apply(cfg, mp, tk, args):
     args.keep = True
     if (args.auto_merge or args.direct_push) and not tk.bot:
@@ -574,6 +577,9 @@ def cmd_apply(cfg, mp, tk, args):
                     conflicts.append((res, b))
                     print(f"  {label}: CONFLICT {str(exc).splitlines()[0][:120]}")
                     continue
+                if args.direct_push and bot_lacks_push(cfg, res["target"], tk):
+                    raise RuntimeError(f"sync bot has no push access to {res['target']}: "
+                                       f"add it to the {SYNC_TEAM} team with Write")
                 if args.dry_run:
                     how = ("push directly" if args.direct_push
                            else "open and merge a PR" if args.auto_merge else "open a PR")

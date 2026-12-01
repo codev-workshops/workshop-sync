@@ -258,5 +258,20 @@ class AutoMergeTest(unittest.TestCase):
             self.assertEqual(json.loads(path.read_text())["needs_attention"], ["needs_grant"])
 
 
+class GitAuthTest(unittest.TestCase):
+    def test_failed_ambient_fallback_reports_the_original_refusal(self):
+        refused = RuntimeError("git push t x\nremote: Permission denied (403)")
+
+        def fake_run(cmd, cwd=None, **kw):
+            if any("extraheader" in c for c in cmd):
+                raise refused
+            raise RuntimeError("fatal: could not read Username for 'https://github.com:443'")
+
+        with unittest.mock.patch.object(S, "run", fake_run):
+            with self.assertRaises(RuntimeError) as ctx:
+                S.git_auth(["push", "t", "x"], "tok")
+        self.assertIs(ctx.exception, refused)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
