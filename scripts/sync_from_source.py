@@ -32,20 +32,20 @@ used as a fallback when GitHub refuses that push.
 Subcommands
     status     classify every mapped pair (default; read-only)
     apply      open a PR merging the current source content into every synced branch
-    squash     one-time: replace a target branch's history with a single snapshot
-               commit of its current content (force push; --yes required)
     discover   re-fingerprint both orgs and report pairs missing from the map
     publish-map  commit the local change to catalog/sync-map.yaml on a branch of
                this repo, open a PR and (with --auto-merge) merge it as the sync bot
 
 Auth
-    GITHUB_MIRROR_PAT  fine-grained PAT (Contents+Administration write on the target
-                       org). Required for `apply --create-missing`; optional otherwise.
-    GITHUB_SYNC_BOT_PAT  fine-grained PAT of the `codev-sync-bot` machine user
-                       (Contents+Pull requests write on the target org). Required
-                       for `apply --auto-merge` / `--direct-push`; never used otherwise.
-    Falls back to `gh auth token` for API calls and to ambient git credentials
-    for pushes.
+    GH_TOKEN / GITHUB_TOKEN  reads the public source org (falls back to `gh auth token`).
+    GITHUB_MIRROR_PAT  token with Administration + Contents + Workflows write on the
+                       target org. Required for `apply --create-missing`.
+    GITHUB_SYNC_BOT_PAT  token of the sync bot. Required for `--auto-merge` /
+                       `--direct-push`. The bot gets Write on a target only through the
+                       `upstream-sync` team, which none of these tokens can manage: a
+                       target without that grant (every freshly seeded repo, too) is
+                       reported as `needs_grant` for the escalation session, which runs
+                       `apply_rulesets.py --bypass-team upstream-sync --only <repo>`.
 
 Examples
     scripts/sync_from_source.py status
@@ -53,7 +53,6 @@ Examples
     scripts/sync_from_source.py apply --only=timesheet-app
     scripts/sync_from_source.py apply --auto-merge
     scripts/sync_from_source.py apply --direct-push --auto-merge
-    scripts/sync_from_source.py squash --only=calcom --yes
     scripts/sync_from_source.py discover
 """
 from __future__ import annotations
@@ -101,6 +100,7 @@ DEFAULT_JOBS = 8
 TRAILER_LOOKBACK = 30
 # Snapshots land here and reach the synced branch through a reviewed pull request.
 SYNC_BRANCH = "sync/upstream-{branch}"
+SYNC_TEAM = "upstream-sync"  # grants the sync bot Write on every target
 IDENT = ["-c", "user.name=workshop-sync", "-c", "user.email=workshop-sync@codev-workshops"]
 MAP_BRANCH = "sync/map-maintenance"
 
@@ -530,24 +530,39 @@ def cmd_status(cfg, mp, tk, args) -> list[dict]:
     return results
 
 
+def bot_lacks_push(cfg, target: str, tk: Tokens) -> bool:
+    """True only when GitHub confirms the sync bot cannot push to `target`."""
+    try:
+        perms = api(f"repos/{cfg['target_org']}/{target}", token=tk.bot).get("permissions") or {}
+    except (urllib.error.URLError, OSError, ValueError):
+        return False
+    return perms.get("push") is False
+
+
 def cmd_apply(cfg, mp, tk, args):
     args.keep = True
     if (args.auto_merge or args.direct_push) and not tk.bot:
         sys.exit("--auto-merge/--direct-push need GITHUB_SYNC_BOT_PAT (the sync bot token).")
     results = cmd_status(cfg, mp, tk, args)
     changed, conflicts, pending, failed, merged, unmerged, pushed = [], [], [], [], [], [], []
+    needs_grant = []
     for res in results:
         if res["error"]:
             failed.append((res, res["error"]))
             continue
         try:
+            if (tk.bot and any(b["state"] != IN_SYNC for b in res["branches"])
+                    and bot_lacks_push(cfg, res["target"], tk)):
+                needs_grant.append(res["target"])
+                print(f"  {res['target']}: sync bot has no push access — needs the {SYNC_TEAM} grant")
+                continue
             for b in res["branches"]:
                 label = f"{res['target']}@{b['tb']}"
                 if b["state"] == IN_SYNC:
                     continue
                 if b["state"] == UNSQUASHED:
                     pending.append((res, b))
-                    print(f"  {label}: no {TRAILER} snapshot marker — run `squash` first")
+                    print(f"  {label}: no {TRAILER} snapshot marker")
                     continue
                 r: Repo = res["repo"]
                 rw: Rewrite = res["rewrite"]
@@ -601,10 +616,11 @@ def cmd_apply(cfg, mp, tk, args):
     seed_failed = []
     if args.create_missing:
         print("== new repos ==")
-        seed_failed = create_missing(cfg, mp, tk, args)
+        seed_failed = create_missing(cfg, mp, tk, args, needs_grant)
 
     print(f"\nupdated: {len(changed)} | conflicts: {len(conflicts)} | "
-          f"awaiting squash: {len(pending)} | failed: {len(failed)}"
+          f"no snapshot marker: {len(pending)} | needs grant: {len(needs_grant)} | "
+          f"failed: {len(failed)}"
           + (f" | pushed directly: {len(pushed)}" if args.direct_push else "")
           + (f" | merged: {len(merged)} | left open: {len(unmerged)}" if args.auto_merge else ""))
     for res, b, sha in pushed:
@@ -616,6 +632,8 @@ def cmd_apply(cfg, mp, tk, args):
         print(f"  conflict: {res['source']} -> {res['target']}@{b['tb']}")
     for res, why in failed:
         print(f"  failed: {res['source']} -> {res['target']}: {why}")
+    for target in needs_grant:
+        print(f"  needs grant: {target}")
     if args.report:
         write_report(args.report, "apply", {
             "updated": [f"{r['target']}@{b['tb']}" for r, b in changed],
@@ -627,6 +645,7 @@ def cmd_apply(cfg, mp, tk, args):
             "no_snapshot": [f"{r['target']}@{b['tb']}" for r, b in pending],
             "failed": [f"{r['source']} -> {r['target']}: {why}" for r, why in failed],
             "seed_failed": seed_failed,
+            "needs_grant": sorted(set(needs_grant)),
         })
 
 
@@ -634,14 +653,14 @@ def write_report(path: str, command: str, data: dict):
     """Merge `data` into the JSON report at `path` (one file across several commands).
 
     `needs_attention` is true when a human or a Devin session must look at the run:
-    a conflict, a refused merge, a failure, a branch without a snapshot, or a source
-    repo that is missing from the map.
+    a conflict, a refused merge, a failure, a branch without a snapshot, a target the
+    sync bot cannot push to, or a source repo that is missing from the map.
     """
     p = Path(path)
     report = json.loads(p.read_text()) if p.exists() else {}
     report[command] = data
     attention = [k for k in ("conflicts", "left_open", "failed", "no_snapshot", "seed_failed",
-                             "gone", "unmapped")
+                             "needs_grant", "gone", "unmapped")
                  for name, cmd in report.items() if name != "needs_attention" and cmd.get(k)]
     report["needs_attention"] = sorted(set(attention))
     p.write_text(json.dumps(report, indent=2) + "\n")
@@ -842,52 +861,13 @@ def move_to_pairs(map_text: str, entries: list[dict], today: str) -> str:
     )
 
 
-def cmd_squash(cfg, mp, tk, args):
-    """Drop imported upstream history: one snapshot commit of the target's own content.
 
-    The tree comes from the *target*, so everything committed in codev-workshops
-    (lab work, merges) is kept; only the commit history is discarded. The current
-    source commit is recorded as the base for future three-way merges.
+def create_missing(cfg, mp, tk, args, needs_grant: list[str] | None = None) -> list[str]:
+    """Create and seed every `new_repos` entry; returns the entries that failed.
+
+    Every seeded target is appended to `needs_grant`: a new repo has neither the
+    upstream-sync team grant nor the default-branch ruleset yet.
     """
-    if not args.yes and not args.dry_run:
-        sys.exit("squash rewrites target history irreversibly: pass --yes (or --dry-run)")
-    pairs = [p for p in mp["pairs"] if not args.only or args.only in (p["source"], p["target"])]
-    done, failed = [], []
-    for pair in pairs:
-        if pair.get("sync", cfg["sync"]) == "off":
-            continue
-        source, target = pair["source"], pair["target"]
-        r = Repo(cfg, source, target, tk)
-        try:
-            sb, src_heads = r.refs("s")
-            tb, tgt_heads = r.refs("t")
-            for s, t in synced_branches(sb, tb, set(src_heads), set(tgt_heads)):
-                src = r.fetch("s", s)
-                tgt = r.fetch("t", t, history=True)
-                if r.upstream_base(tgt) and not args.again:
-                    print(f"  {target}@{t}: already a snapshot, skipping")
-                    continue
-                if args.dry_run:
-                    print(f"  {target}@{t}: DRY-RUN would replace history with a snapshot "
-                          f"of {tgt[:8]} (base {src[:8]})")
-                    continue
-                sha = r.snapshot(r.tree(tgt), src, s, parent=None)
-                r.push(sha, t, force=True)
-                print(f"  {target}@{t}: history replaced by {sha[:8]} (content of {tgt[:8]}, "
-                      f"base {src[:8]})", flush=True)
-                done.append((target, t))
-        except Exception as exc:
-            failed.append((target, redact(str(exc)).splitlines()[-1][:200]))
-            print(f"  FAILED {target}: {failed[-1][1]}", flush=True)
-        finally:
-            r.close()
-    print(f"\nsquashed: {len(done)} | failed: {len(failed)}")
-    for target, why in failed:
-        print(f"  failed: {target}: {why}")
-
-
-def create_missing(cfg, mp, tk, args) -> list[str]:
-    """Create and seed every `new_repos` entry; returns the entries that failed."""
     failed = []
     seeded = []
     if not tk.can_create:
@@ -915,6 +895,8 @@ def create_missing(cfg, mp, tk, args) -> list[str]:
             seed(cfg, source, target, tk, Rewrite(cfg, mp, entry.get("rewrite")))
             print(f"  seeded {source} -> {target}")
             seeded.append(entry)
+            if needs_grant is not None:
+                needs_grant.append(target)
         except Exception as exc:
             failed.append(f"{source} -> {target}: {redact(str(exc)).splitlines()[-1][:200]}")
             print(f"  FAILED {failed[-1]}")
@@ -1103,7 +1085,7 @@ def cmd_publish_map(cfg, mp, tk, args):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", nargs="?", default="status",
-                    choices=["status", "apply", "squash", "discover", "publish-map"])
+                    choices=["status", "apply", "discover", "publish-map"])
     ap.add_argument("--dry-run", action="store_true", help="report what would change, change nothing")
     ap.add_argument("--only", help="restrict to one repo (source or target name)")
     ap.add_argument("--create-missing", action="store_true", help="apply: also create/seed new_repos")
@@ -1114,9 +1096,6 @@ def main():
     ap.add_argument("--direct-push", action="store_true",
                     help="apply: fast-forward the synced branch itself with GITHUB_SYNC_BOT_PAT; "
                          "fall back to the PR route if GitHub refuses the push")
-    ap.add_argument("--yes", action="store_true", help="squash: confirm the irreversible rewrite")
-    ap.add_argument("--again", action="store_true",
-                    help="squash: re-squash branches that already have a snapshot marker")
     ap.add_argument("--message", help="publish-map: commit message / PR title")
     ap.add_argument("--jobs", type=int, default=DEFAULT_JOBS,
                     help=f"status/apply: pairs classified concurrently (default {DEFAULT_JOBS})")
@@ -1129,7 +1108,7 @@ def main():
     mp = yaml.safe_load(open(args.map))
     cfg = mp["defaults"]
     tk = Tokens(cfg)
-    {"status": cmd_status, "apply": cmd_apply, "squash": cmd_squash,
+    {"status": cmd_status, "apply": cmd_apply,
      "discover": cmd_discover, "publish-map": cmd_publish_map}[args.command](cfg, mp, tk, args)
 
 

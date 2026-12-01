@@ -295,6 +295,9 @@ def main() -> int:
     ap.add_argument("--repo", required=True, type=Path, help="checkout of codev-workshops/workshop-content")
     ap.add_argument("--sheet", required=True, type=Path, help="sheet_Lab_Tracker.html from read_sheet.mjs")
     ap.add_argument("--out", type=Path, help="output directory (default: next to --sheet)")
+    ap.add_argument("--known-unreferenced", type=Path,
+                    default=Path(__file__).with_name("known_unreferenced.txt"),
+                    help="workshop README paths that are expected to be absent from `Appears In`")
     ap.add_argument("--since", help="git --since gate for change detection, e.g. '8 days ago'; omit to always run it")
     args = ap.parse_args()
     args.repo = args.repo.resolve()
@@ -321,7 +324,13 @@ def main() -> int:
             appears_hrefs.add(h.split("#")[0])
 
     missing = [m for p, m in modules.items() if p not in sheet_paths and m.title.casefold() not in sheet_titles]
-    unreferenced_workshops = [(p, t) for p, t in workshops.items() if BLOB + p not in appears_hrefs]
+    known = set()
+    if args.known_unreferenced.is_file():
+        known = {ln.strip() for ln in args.known_unreferenced.read_text(encoding="utf-8").splitlines()
+                 if ln.strip() and not ln.lstrip().startswith("#")}
+    unreferenced_all = [(p, t) for p, t in workshops.items() if BLOB + p not in appears_hrefs]
+    unreferenced_workshops = [(p, t) for p, t in unreferenced_all if p not in known]
+    known_unreferenced = [(p, t) for p, t in unreferenced_all if p in known]
 
     changes: list[dict] = []
     changed_files = git_changed_since(args.repo, args.since) if args.since else None
@@ -393,6 +402,7 @@ def main() -> int:
         "first_empty_row": first_empty_row,
         "missing": [{"path": m.path, "title": m.title, "discipline": m.discipline} for m in missing],
         "unreferenced_workshops": [{"path": p, "title": t} for p, t in unreferenced_workshops],
+        "known_unreferenced_workshops": [{"path": p, "title": t} for p, t in known_unreferenced],
         "changes": changes,
         "change_detection_skipped": skipped_changes,
         "changed_files_since": changed_files,
@@ -409,6 +419,9 @@ def main() -> int:
     if unreferenced_workshops:
         md.append(f"\n## Workshops not referenced in `Appears In` ({len(unreferenced_workshops)}) — check the Workshops tab")
         md += [f"- {t} (`{p}`)" for p, t in unreferenced_workshops]
+    if known_unreferenced:
+        md.append(f"\n{len(known_unreferenced)} known workshop(s) without `Appears In` references "
+                  "(listed in `known_unreferenced.txt`) skipped.")
     if skipped_changes:
         md.append(f"\nNo commits touched `labs/` or `workshops/` since {args.since}; change detection skipped.")
     elif changes:

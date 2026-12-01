@@ -26,7 +26,7 @@ RULES = [
     {"type": "non_fast_forward"},
     {"type": "pull_request", "parameters": {
         "required_approving_review_count": 1,
-        "dismiss_stale_reviews_on_push": False,
+        "dismiss_stale_reviews_on_push": True,
         "require_code_owner_review": False,
         "require_last_push_approval": True,
         "required_review_thread_resolution": False,
@@ -56,6 +56,9 @@ ADMIN = [{"actor_id": 1, "actor_type": "OrganizationAdmin", "bypass_mode": "alwa
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument("--bypass-team", metavar="SLUG",
                 help="team in the org whose members may bypass (intended: upstream-sync)")
+ap.add_argument("--only", action="append", metavar="REPO",
+                help="limit to these repos (repeatable); default: every active repo")
+ap.add_argument("--dry-run", action="store_true", help="report what would change, change nothing")
 opts = ap.parse_args()
 
 WANTED = list(ADMIN)
@@ -68,6 +71,14 @@ if opts.bypass_team:
     if team["privacy"] == "secret":
         sys.exit(f"team {team['slug']} is secret; GitHub only accepts visible (closed) "
                  f"teams as bypass actors. Fix: PATCH orgs/{ORG}/teams/{team['slug']} privacy=closed")
+
+
+def rules_key(rules):
+    """Rule types plus the parameters this script sets, so a drifted setting is fixed too."""
+    want = {r["type"]: r.get("parameters", {}) for r in RULES}
+    return sorted((r["type"], json.dumps({k: (r.get("parameters") or {}).get(k)
+                                          for k in want.get(r["type"], {})}, sort_keys=True))
+                  for r in rules)
 
 
 def actor_key(a):
@@ -92,7 +103,7 @@ while True:
         break
     repos += chunk
     page += 1
-active = [r for r in repos if not r["archived"]]
+active = [r for r in repos if not r["archived"] and (not opts.only or r["name"] in opts.only)]
 print(f"{len(repos)} repos, {len(active)} active", flush=True)
 
 c, notes = Counter(), []
@@ -102,7 +113,7 @@ for r in sorted(active, key=lambda r: r["name"]):
         c["empty repo (no default branch)"] += 1
         notes.append((name, "empty"))
         continue
-    if opts.bypass_team:
+    if opts.bypass_team and not opts.dry_run:
         try:
             api(f"orgs/{ORG}/teams/{opts.bypass_team}/repos/{ORG}/{name}", "PUT",
                 {"permission": "push"})
@@ -121,12 +132,18 @@ for r in sorted(active, key=lambda r: r["name"]):
             keep = reconcile(full["bypass_actors"])
             need = (full["enforcement"] != "active"
                     or sorted(map(actor_key, keep)) != sorted(map(actor_key, full["bypass_actors"]))
-                    or sorted(x["type"] for x in full["rules"]) != sorted(x["type"] for x in RULES))
+                    or rules_key(full["rules"]) != rules_key(RULES))
             if not need:
                 c["already correct"] += 1
                 continue
+            if opts.dry_run:
+                c["would update"] += 1
+                continue
             api(f"repos/{ORG}/{name}/rulesets/{rs[0]['id']}", "PUT", payload(keep))
             c["updated"] += 1
+        elif opts.dry_run:
+            c["would create"] += 1
+            notes.append((name, "would create"))
         else:
             api(f"repos/{ORG}/{name}/rulesets", "POST", payload(WANTED))
             c["created"] += 1

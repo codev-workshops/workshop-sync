@@ -1,4 +1,5 @@
 """Fixture test for the snapshot sync: local source/target repos, no network."""
+import json
 import os
 import subprocess
 import sys
@@ -235,6 +236,26 @@ class AutoMergeTest(unittest.TestCase):
         with unittest.mock.patch.object(S, "api", fake_api):
             why = S.merge_pr(self.cfg, "repo", {"number": 7}, "abc123", tk)
         self.assertEqual(why, "405 At least 1 approving review is required")
+
+    def test_missing_push_is_detected_only_when_github_says_so(self):
+        tk = self.tokens({"GH_TOKEN": "app", "GITHUB_SYNC_BOT_PAT": "bot"})
+        for answer, expected in (({"permissions": {"push": False, "pull": True}}, True),
+                                 ({"permissions": {"push": True}}, False),
+                                 ({}, False),
+                                 (urllib.error.URLError("down"), False)):
+            def fake_api(path, method="GET", body=None, token="", answer=answer):
+                self.assertEqual((path, token), ("repos/TGT/repo", "bot"))
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+            with self.subTest(answer=answer), unittest.mock.patch.object(S, "api", fake_api):
+                self.assertIs(S.bot_lacks_push(self.cfg, "repo", tk), expected)
+
+    def test_needs_grant_is_a_judgment_item(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "report.json"
+            S.write_report(str(path), "apply", {"needs_grant": ["helios-pay"], "failed": []})
+            self.assertEqual(json.loads(path.read_text())["needs_attention"], ["needs_grant"])
 
 
 if __name__ == "__main__":

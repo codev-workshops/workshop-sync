@@ -15,8 +15,7 @@
 # commit in an `Upstream-Commit:` trailer. Nothing else is read or written.
 #
 # sync policy per pair:
-#   ff-only / pr-on-diverge  synced normally (the historical names are kept so the map
-#                            does not need rewriting; both behave the same now)
+#   on                       synced normally (default)
 #   off                      never touch this repo
 #
 # rewrite: (optional, per pair) textual rules applied to the SOURCE content before the
@@ -30,7 +29,7 @@
 defaults:
   source_org: Cognition-Partner-Workshops
   target_org: codev-workshops
-  sync: ff-only
+  sync: on
   new_repos: mirror          # report | mirror  (mirror needs GITHUB_MIRROR_PAT)
 
 pairs:
@@ -54,7 +53,6 @@ pairs:
     # in_sync as of last verification
   - source: eventflow-storefront
     target: eventflow-storefront
-    sync: pr-on-diverge
     # re-mirrored 2026-09-01 (old drifted copy archived as -lab); in_sync as of last verification
   - source: fineract
     target: fineract

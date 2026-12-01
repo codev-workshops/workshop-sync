@@ -123,6 +123,18 @@ class LabTrackerTest(unittest.TestCase):
         self.assertEqual(rep["changes"], [])
         self.assertFalse((out / "new_rows.tsv").exists())
 
+    def test_known_unreferenced_workshop_is_not_reported_as_new(self):
+        rows = [data_row(1, "Alpha", "timesheet-app", "45 minutes", [], "labs/architecture-design/alpha.md"),
+                data_row(2, "Beta", "calcom", "45 minutes", [], "labs/architecture-design/beta.md")]
+        _, rep, _ = self.run_diff(rows)
+        self.assertEqual([w["path"] for w in rep["unreferenced_workshops"]], [WS])
+        known = self.tmp / "known.txt"
+        known.write_text(f"# comment\n{WS}\n", encoding="utf-8")
+        _, rep, out = self.run_diff(rows, "--known-unreferenced", str(known))
+        self.assertEqual(rep["unreferenced_workshops"], [])
+        self.assertEqual([w["path"] for w in rep["known_unreferenced_workshops"]], [WS])
+        self.assertIn("1 known workshop(s)", (out / "report.md").read_text(encoding="utf-8"))
+
     def test_missing_module_produces_row(self):
         rows = [data_row(1, "Alpha", "timesheet-app", "45 minutes", [WS], "labs/architecture-design/alpha.md")]
         code, rep, out = self.run_diff(rows)
