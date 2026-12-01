@@ -176,8 +176,12 @@ class EscalationTest(unittest.TestCase):
         stub.write_text(
             "#!/usr/bin/env python3\n"
             "import json, os, sys\n"
+            "args = sys.argv[1:]\n"
+            "if '--body-file' in args:\n"
+            "    i = args.index('--body-file') + 1\n"
+            "    args[i] = open(args[i]).read()\n"
             "with open(os.environ['GH_CALLS'], 'a') as calls:\n"
-            "    calls.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+            "    calls.write(json.dumps(args) + '\\n')\n"
             "if sys.argv[1:3] == ['issue', 'list']:\n"
             f"    print(json.dumps({open_issues!r}))\n"
             "elif sys.argv[1:3] == ['issue', 'create']:\n"
@@ -212,7 +216,7 @@ class EscalationTest(unittest.TestCase):
         self.assertNotIn(["issue", "close", "30"], made)
         self.assertFalse(any(c[:2] == ["issue", "create"] for c in made))
         body = json.loads(calls.read_text().splitlines()[1])
-        self.assertTrue(body[body.index("--body") + 1].startswith("@owner "))
+        self.assertTrue(body[body.index("--body-file") + 1].startswith("@owner "))
 
     def test_clean_full_run_closes_open_failure_issues(self):
         calls = self.gh_stub(self.OPEN)

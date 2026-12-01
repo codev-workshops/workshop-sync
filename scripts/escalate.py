@@ -153,10 +153,15 @@ def comment_issue(repo, number, body, dry_run, close=False):
         print(f"DRY_RUN {'close' if close else 'comment on'} issue #{number}:")
         print(body)
         return
-    if close:
-        result = gh(["issue", "close", str(number), "--repo", repo, "--comment", body])
-    else:
-        result = gh(["issue", "comment", str(number), "--repo", repo, "--body", body])
+    number = str(int(number))
+    with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8") as fh:
+        fh.write(body)
+    try:
+        result = gh(["issue", "comment", number, "--repo", repo, "--body-file", fh.name])
+    finally:
+        Path(fh.name).unlink(missing_ok=True)
+    if not result.returncode and close:
+        result = gh(["issue", "close", number, "--repo", repo])
     if result.returncode:
         raise RuntimeError(f"gh issue {'close' if close else 'comment'} #{number} failed")
 
