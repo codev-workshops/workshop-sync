@@ -2,7 +2,7 @@
 
 How `codev-workshops` repos are kept current with their `Cognition-Partner-Workshops`
 originals: [`catalog/sync-map.yaml`](catalog/sync-map.yaml) says what is paired with what,
-and [`scripts/sync_from_source.py`](scripts/sync_from_source.py) does the work. A bi-weekly
+and [`scripts/sync_from_source.py`](scripts/sync_from_source.py) does the work. A weekly
 GitHub Actions run ([`upstream-sync.yml`](.github/workflows/upstream-sync.yml)) does the
 routine part; a Devin automation is only triggered when that run opens an issue (see
 [Scheduled run](#scheduled-run)).
@@ -112,8 +112,8 @@ reasons a human must look).
 
 ### Scheduled run
 
-[`upstream-sync.yml`](.github/workflows/upstream-sync.yml) runs every other Sunday, counted
-from the 2026-11-29 run so the cadence survives 53-week years (`workflow_dispatch` any time): `discover --auto-map`, then
+[`upstream-sync.yml`](.github/workflows/upstream-sync.yml) runs every Sunday at 06:41 UTC
+(`workflow_dispatch` any time): `discover --auto-map`, then
 `apply --direct-push --auto-merge --create-missing` to seed new repos and move successful
 seeds into `pairs:`, then publish the updated map. Unmapped sources with no same-name target
 are auto-mapped; same-name target cases and gone sources remain judgment items. A run

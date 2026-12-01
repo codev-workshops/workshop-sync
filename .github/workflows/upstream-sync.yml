@@ -26,7 +26,7 @@ name: upstream-sync
 
 on:
   schedule:
-    - cron: "41 6 * * 0"   # Sundays 06:41 UTC; bi-weekly gate below
+    - cron: "41 6 * * 0"   # every Sunday 06:41 UTC
   workflow_dispatch:
     inputs:
       only:
@@ -50,32 +50,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      # Every second Sunday counted from a fixed anchor run, so the cadence never
-      # shifts at a year boundary the way ISO-week parity does (2026 has 53 weeks).
-      - name: Bi-weekly gate (every other Sunday from 2026-11-29, unless dispatched by hand)
-        id: gate
-        run: |
-          weeks=$(( ($(date -u +%s) - $(date -u -d 2026-11-29 +%s)) / 604800 ))
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ $(( weeks % 2 )) -eq 0 ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "off week — skipping"; echo "run=false" >> "$GITHUB_OUTPUT"
-          fi
-
       - uses: actions/checkout@v4
-        if: steps.gate.outputs.run == 'true'
 
       - uses: actions/setup-python@v5
-        if: steps.gate.outputs.run == 'true'
         with:
           python-version: "3.12"
 
       - name: Install
-        if: steps.gate.outputs.run == 'true'
         run: pip install --only-binary ":all:" pyyaml==6.0.2
 
       - name: Discover
-        if: steps.gate.outputs.run == 'true' && !cancelled()
+        if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ secrets.SYNC_UPSTREAM_READ_PAT || github.token }}
           GITHUB_MIRROR_PAT: ${{ secrets.SYNC_BOT_PAT }}
@@ -89,7 +74,7 @@ jobs:
           python scripts/sync_from_source.py discover $flags 2>&1 | tee discover.log
 
       - name: Apply
-        if: steps.gate.outputs.run == 'true' && !cancelled()
+        if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ secrets.SYNC_UPSTREAM_READ_PAT || github.token }}
           GITHUB_MIRROR_PAT: ${{ secrets.SYNC_BOT_PAT }}
@@ -104,7 +89,7 @@ jobs:
           python scripts/sync_from_source.py apply $flags 2>&1 | tee apply.log
 
       - name: Publish map
-        if: steps.gate.outputs.run == 'true' && !cancelled() && inputs.dry_run != true
+        if: ${{ !cancelled() && inputs.dry_run != true }}
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_SYNC_BOT_PAT: ${{ secrets.SYNC_BOT_PAT }}
@@ -113,7 +98,7 @@ jobs:
           python scripts/sync_from_source.py publish-map --auto-merge --report report.json --message "sync-map: auto-map new upstream repos ($(date -u +%F))" 2>&1 | tee publish-map.log
 
       - name: Summary
-        if: steps.gate.outputs.run == 'true' && always()
+        if: always()
         run: |
           {
             echo '## Upstream sync'
@@ -128,7 +113,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
-        if: steps.gate.outputs.run == 'true' && always()
+        if: always()
         with:
           name: upstream-sync-${{ github.run_id }}
           path: |
@@ -139,7 +124,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: "Escalate: failures to the rolling record issue, judgment items to Devin"
-        if: steps.gate.outputs.run == 'true' && always()
+        if: always()
         env:
           GH_TOKEN: ${{ github.token }}
           FAILURE_MENTION: "@asiri-source"
