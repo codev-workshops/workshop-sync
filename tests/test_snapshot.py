@@ -236,6 +236,40 @@ class AutoMergeTest(unittest.TestCase):
             why = S.merge_pr(self.cfg, "repo", {"number": 7}, "abc123", tk)
         self.assertEqual(why, "405 At least 1 approving review is required")
 
+    def test_missing_push_is_detected_only_when_github_says_so(self):
+        tk = self.tokens({"GH_TOKEN": "app", "GITHUB_SYNC_BOT_PAT": "bot"})
+        for perms, want in (({"push": False}, True), ({"push": True}, False), (None, False)):
+            calls = []
+
+            def fake_api(path, method="GET", body=None, token="", perms=perms):
+                calls.append((path, token))
+                return {"permissions": perms} if perms is not None else {}
+
+            with unittest.mock.patch.object(S, "api", fake_api):
+                self.assertIs(S.bot_lacks_push(self.cfg, "repo", tk), want)
+            self.assertEqual(calls, [("repos/TGT/repo", "bot")])
+
+        def failing_api(path, method="GET", body=None, token=""):
+            raise urllib.error.URLError("offline")
+
+        with unittest.mock.patch.object(S, "api", failing_api):
+            self.assertFalse(S.bot_lacks_push(self.cfg, "repo", tk))
+
+
+class GitAuthTest(unittest.TestCase):
+    def test_failed_ambient_fallback_reports_the_original_refusal(self):
+        refused = RuntimeError("git push t x\nremote: Permission denied (403)")
+
+        def fake_run(cmd, cwd=None, **kw):
+            if any("extraheader" in c for c in cmd):
+                raise refused
+            raise RuntimeError("fatal: could not read Username for 'https://github.com:443'")
+
+        with unittest.mock.patch.object(S, "run", fake_run):
+            with self.assertRaises(RuntimeError) as ctx:
+                S.git_auth(["push", "t", "x"], "tok")
+        self.assertIs(ctx.exception, refused)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
