@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Copy one tab of the Lab Tracker workbook out of the already-running Chrome
-// (CDP on http://localhost:29229) and write it to disk as TSV + HTML.
+// (CDP on http://127.0.0.1:29229) and write it to disk as TSV + HTML.
 //
 // Raw CDP over Node's built-in WebSocket (Node >= 22): no packages to install.
 // The sheet is opened anonymously via its share link, so the Sheets API is not
@@ -16,7 +16,7 @@ import { join } from 'node:path';
 
 const DEFAULT_URL =
   'https://docs.google.com/spreadsheets/d/1quwdwnA-hbyQ3XegaBSvljwp96QiaqhAQQ1A076tjoU/edit?gid=1253025117#gid=1253025117';
-const CDP = process.env.CDP_URL ?? 'http://localhost:29229';
+const CDP = process.env.CDP_URL ?? 'http://127.0.0.1:29229';
 
 const args = process.argv.slice(2);
 const tab = args.find((a) => !a.startsWith('--')) ?? 'Lab Tracker';
