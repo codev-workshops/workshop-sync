@@ -65,6 +65,7 @@ ancestry, the two repos share no commits at all.
 | `--auto-merge` and the bot may bypass | the PR is rebase-merged at once; the PR remains as the audit trail |
 | `--auto-merge` but GitHub refuses the merge | reported as `left open`; the PR waits for a human |
 | no `Upstream-Commit:` marker anywhere in the branch | reported as `no_snapshot` for a human |
+| the source repo answers 404 (deleted, renamed away, made private) | skipped and reported as `gone`, a judgment item, not a failure |
 | the sync bot has no push access to the target | reported as `needs_grant`; the escalation session adds the team grant |
 
 `sync: off` on a pair excludes it entirely.
@@ -115,7 +116,9 @@ reasons a human must look).
 from the 2026-11-29 run so the cadence survives 53-week years (`workflow_dispatch` any time): `discover --auto-map`, then
 `apply --direct-push --auto-merge --create-missing` to seed new repos and move successful
 seeds into `pairs:`, then publish the updated map. Unmapped sources with no same-name target
-are auto-mapped; same-name target cases and gone sources remain judgment items. Conflicts,
+are auto-mapped; same-name target cases and gone sources remain judgment items. A run
+dispatched with `dry_run` only prints the issues it would file: it opens, comments on and
+closes nothing, so it never starts a Devin session. Conflicts,
 branches without a snapshot marker and targets the bot cannot push to (`needs_grant`, which
 includes every repo seeded in the run) open an issue titled `Upstream sync needs attention …`
 (label `sync-attention`) for the Devin automation. Sync failures instead go to one rolling

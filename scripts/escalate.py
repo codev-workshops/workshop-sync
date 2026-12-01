@@ -192,7 +192,8 @@ def main():
     repo = os.environ.get("REPO", "")
     run_id = os.environ.get("RUN_ID", "")
     run_url = os.environ.get("RUN_URL", "")
-    dry_run = os.environ.get("DRY_RUN") == "1"
+    # A dispatched dry run only prints what it would file, so it never opens an issue or starts Devin.
+    dry_run = os.environ.get("DRY_RUN") == "1" or os.environ.get("DRY_RUN_INPUT") == "true"
     mention = os.environ.get("FAILURE_MENTION", "")
     full_run = not os.environ.get("ONLY") and os.environ.get("DRY_RUN_INPUT") != "true"
 

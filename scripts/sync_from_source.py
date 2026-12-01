@@ -432,6 +432,17 @@ def bot_lacks_push(cfg, target: str, tk: Tokens) -> bool:
     return perms.get("push") is False
 
 
+def source_gone(cfg, source: str, tk: Tokens) -> bool:
+    """True only when GitHub answers 404 for the source repo (deleted, renamed away or private)."""
+    try:
+        api(f"repos/{cfg['source_org']}/{source}", token=tk.for_org(cfg["source_org"]))
+    except urllib.error.HTTPError as exc:
+        return exc.code == 404
+    except (urllib.error.URLError, OSError, ValueError):
+        return False
+    return False
+
+
 def default_branch(org: str, repo: str, tk: Tokens) -> str:
     return api(f"repos/{org}/{repo}", token=tk.for_org(org))["default_branch"]
 
@@ -548,10 +559,14 @@ def cmd_apply(cfg, mp, tk, args):
         sys.exit("--auto-merge/--direct-push need GITHUB_SYNC_BOT_PAT (the sync bot token).")
     results = cmd_status(cfg, mp, tk, args)
     changed, conflicts, pending, failed, merged, unmerged, pushed = [], [], [], [], [], [], []
-    needs_grant = []
+    needs_grant, gone = [], []
     for res in results:
         if res["error"]:
-            failed.append((res, res["error"]))
+            if source_gone(cfg, res["source"], tk):
+                gone.append(res["source"])
+                print(f"  {res['source']}: source repo is gone — skipped, left for `discover`")
+            else:
+                failed.append((res, res["error"]))
             continue
         try:
             if (tk.bot and any(b["state"] != IN_SYNC for b in res["branches"])
@@ -640,6 +655,8 @@ def cmd_apply(cfg, mp, tk, args):
         print(f"  failed: {res['source']} -> {res['target']}: {why}")
     for target in needs_grant:
         print(f"  needs grant: {target}")
+    for source in gone:
+        print(f"  gone: {source}")
     if args.report:
         write_report(args.report, "apply", {
             "updated": [f"{r['target']}@{b['tb']}" for r, b in changed],
@@ -652,6 +669,7 @@ def cmd_apply(cfg, mp, tk, args):
             "failed": [f"{r['source']} -> {r['target']}: {why}" for r, why in failed],
             "seed_failed": seed_failed,
             "needs_grant": sorted(set(needs_grant)),
+            "gone": sorted(gone),
         })
 
 

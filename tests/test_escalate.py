@@ -228,6 +228,16 @@ class EscalationTest(unittest.TestCase):
         self.assertIn(["issue", "close", "31"], made)
         self.assertNotIn(["issue", "close", "30"], made)
 
+    def test_dispatched_dry_run_files_nothing(self):
+        calls = self.gh_stub(self.OPEN)
+        self.env["DRY_RUN_INPUT"] = "true"
+        self.write_report({"needs_attention": ["failed", "gone"],
+                           "discover": {"gone": ["x"]}, "apply": {"failed": ["y: 404"]}})
+        result = self.run_script()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(self.gh_calls(calls), [])
+        self.assertIn("DRY_RUN issue title: Upstream sync needs attention", result.stdout)
+
     def test_partial_run_never_closes_failure_issues(self):
         for env in ({"ONLY": "helios-pay"}, {"DRY_RUN_INPUT": "true"}):
             with self.subTest(env=env):
