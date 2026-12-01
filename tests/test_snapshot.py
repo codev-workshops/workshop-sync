@@ -251,6 +251,20 @@ class AutoMergeTest(unittest.TestCase):
             with self.subTest(answer=answer), unittest.mock.patch.object(S, "api", fake_api):
                 self.assertIs(S.bot_lacks_push(self.cfg, "repo", tk), expected)
 
+    def test_source_gone_only_on_404(self):
+        tk = self.tokens({"GH_TOKEN": "app", "GITHUB_SYNC_BOT_PAT": "bot"})
+        for answer, expected in ((urllib.error.HTTPError("u", 404, "", {}, io.BytesIO(b"")), True),
+                                 (urllib.error.HTTPError("u", 403, "", {}, io.BytesIO(b"")), False),
+                                 (urllib.error.URLError("down"), False),
+                                 ({"name": "repo"}, False)):
+            def fake_api(path, method="GET", body=None, token="", answer=answer):
+                self.assertEqual((path, token), ("repos/SRC/repo", "app"))
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+            with self.subTest(answer=answer), unittest.mock.patch.object(S, "api", fake_api):
+                self.assertIs(S.source_gone(self.cfg, "repo", tk), expected)
+
     def test_needs_grant_is_a_judgment_item(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "report.json"
