@@ -264,6 +264,8 @@ Rules, in order:
   and their head branch is deleted. PRs from forks are left alone.
 - **Never deleted while the head of an active open PR.** If no available token can list a
   repo's PRs, its branches are held rather than deleted.
+- **Never deleted while the base of an open PR** that is not itself being closed (deleting a
+  base branch closes every PR that targets it).
 - **Devin branches** (`devin/...` name, or tip commit authored/committed by a `devin` identity)
   are deleted when the tip commit is more than **30 days** old.
 - **Any other branch** is deleted when the tip commit is more than **90 days** old.
