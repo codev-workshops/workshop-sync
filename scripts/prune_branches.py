@@ -7,6 +7,8 @@ Rules (evaluated per branch, first match wins)
     delete   heads of open pull requests with no activity for --pr-days (14): the PR is
              commented on and closed, then the branch is deleted
     keep     heads of other open pull requests; reported so a human can decide
+    keep     base branches of open pull requests that are not being closed (deleting a
+             base ref closes every PR that targets it)
     delete   Devin branches whose tip commit is older than --devin-days (30)
     delete   any other branch whose tip commit is older than --stale-days (90)
 
@@ -158,11 +160,14 @@ def scan_repo(gh: GitHub, org: str, repo: dict, args, now: datetime) -> list[dic
     default = repo["default_branch"]
     protect = ALWAYS_KEEP | set(args.protect) | {default}
     try:
-        open_prs = open_prs_by_head(gh.all_any_token(f"repos/{org}/{name}/pulls?state=open"), f"{org}/{name}", now)
+        pulls = gh.all_any_token(f"repos/{org}/{name}/pulls?state=open")
     except PermissionError:
-        open_prs = None
-    return [classify(br, default, protect, open_prs, args.devin_days, args.stale_days, args.pr_days, now) | {"repo": name}
-            for br in branches(gh, org, name)]
+        open_prs, bases = None, set()
+    else:
+        open_prs = open_prs_by_head(pulls, f"{org}/{name}", now)
+        bases = active_pr_bases(pulls, f"{org}/{name}", now, args.pr_days)
+    return [classify(br, default, protect, open_prs, args.devin_days, args.stale_days, args.pr_days, now, bases)
+            | {"repo": name} for br in branches(gh, org, name)]
 
 
 def open_prs_by_head(pulls: list[dict], full_name: str, now: datetime) -> dict[str, list[dict]]:
@@ -176,8 +181,20 @@ def open_prs_by_head(pulls: list[dict], full_name: str, now: datetime) -> dict[s
     return out
 
 
+def active_pr_bases(pulls: list[dict], full_name: str, now: datetime, pr_days: int) -> set[str]:
+    """Base branches of open PRs this run will not close (fork PRs, or PRs active within pr_days)."""
+    out = set()
+    for pr in pulls:
+        same_repo = (pr["head"].get("repo") or {}).get("full_name") == full_name
+        idle = (now - datetime.fromisoformat(pr["updated_at"].replace("Z", "+00:00"))).days
+        if not same_repo or idle <= pr_days:
+            out.add(pr["base"]["ref"])
+    return out
+
+
 def classify(br: dict, default: str, protect: set[str], open_prs: dict[str, list[dict]] | None,
-             devin_days: int, stale_days: int, pr_days: int, now: datetime) -> dict:
+             devin_days: int, stale_days: int, pr_days: int, now: datetime,
+             pr_bases: set[str] = frozenset()) -> dict:
     b = br["name"]
     row = dict(branch=b, action="keep", reason="", age_days=None, devin=False, close_prs=[])
     if b in protect:
@@ -200,6 +217,8 @@ def classify(br: dict, default: str, protect: set[str], open_prs: dict[str, list
                            reason="open PR " + ", ".join(f"#{p['number']} idle {p['idle_days']}d" for p in prs) + f" > {pr_days}d")
             else:
                 row["reason"] = "head of an open PR"
+        elif b in pr_bases:
+            row["reason"] = "base of an open PR"
         elif age > limit:
             row.update(action="delete", reason=f"{'devin' if devin else 'user'} branch idle {age}d > {limit}d")
         else:
@@ -263,7 +282,7 @@ def main():
         r["result"] = delete(gh, args.org, r, args.pr_days) if args.apply else "dry-run"
         print(f"{r['result']:>9}  {r['repo']}:{r['branch']}  ({r['reason']})")
 
-    held = [r for r in rows if r["action"] == "keep" and r["reason"].startswith(("head of an open PR", "open-PR status unknown"))
+    held = [r for r in rows if r["action"] == "keep" and r["reason"].startswith(("head of an open PR", "base of an open PR", "open-PR status unknown"))
             and r["age_days"] is not None and r["age_days"] > (args.devin_days if r["devin"] else args.stale_days)]
     for r in held:
         print(f"     held  {r['repo']}:{r['branch']}  (stale {r['age_days']}d, {r['reason']})")

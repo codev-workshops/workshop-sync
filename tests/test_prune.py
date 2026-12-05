@@ -81,6 +81,17 @@ class Rules(unittest.TestCase):
         self.assertEqual(got, {"a": [dict(number=1, idle_days=20, same_repo=True)],
                                "b": [dict(number=2, idle_days=0, same_repo=False)]})
 
+    def test_base_of_active_open_pr_kept(self):
+        row = P.classify(ref("feature", 400), "main", P.ALWAYS_KEEP | {"main"}, {}, 30, 90, 14, NOW, {"feature"})
+        self.assertEqual((row["action"], row["reason"]), ("keep", "base of an open PR"))
+
+    def test_active_pr_bases(self):
+        def pr(base, idle, head_repo="o/r"):
+            return {"base": {"ref": base}, "head": {"repo": {"full_name": head_repo} if head_repo else None},
+                    "updated_at": (NOW - timedelta(days=idle)).isoformat().replace("+00:00", "Z")}
+        pulls = [pr("active", 2), pr("idle", 15), pr("fork", 15, head_repo=None)]
+        self.assertEqual(P.active_pr_bases(pulls, "o/r", NOW, 14), {"active", "fork"})
+
     def test_unknown_pr_status_never_deletes(self):
         row = P.classify(ref("devin/1-x", 400), "main", P.ALWAYS_KEEP | {"main"}, None, 30, 90, 14, NOW)
         self.assertEqual(row["action"], "keep")
